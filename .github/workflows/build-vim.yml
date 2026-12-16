@@ -611,7 +611,8 @@ jobs:
             echo "MZSCHEME=%RACKET_DIR%"
           )
           echo "SODIUM=%SODIUM_DIR%"
-          echo "PIXMAN=%VCPKG_ROOT%\installed\%PIXMAN_TRIPLET%"
+          rem msvc-latest overrides VCPKG_ROOT with the bundled vcpkg path.
+          echo "PIXMAN=${{ env.VCPKG_ROOT }}\installed\%PIXMAN_TRIPLET%"
         ) >> auto\nmake\vimdll-huge.cfg
 
         rem Build gvim/vim with VIMDLL
