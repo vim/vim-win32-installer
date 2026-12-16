@@ -2,24 +2,7 @@ name: Build Vim
 
 on:
   push:
-    branches:
-      - master
-    paths-ignore:
-      - vimrev.txt
-      - vimver.txt
-  pull_request:
-  schedule:
-    - cron: '0 22 * * *'
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: 'Tag name (in vim repo) to create a release'
-        required: true
-        type: string
-      base_commit:
-        description: 'Base commit or tag in vim-win32-installer repo'
-        required: true
-        type: string
+    branches: [pixman-ci]
 
 permissions:
   contents: read
@@ -149,7 +132,7 @@ jobs:
       run: |
         if ! git clone ${VIMREPO}.git --shallow-exclude="$(cat vimver.txt)"; then
           # No new commits since the version written in vimver.txt.
-          if [ "${{ github.event_name }}" = 'pull_request' ]; then
+          if [ "${{ github.event_name }}" = 'push' ]; then
             git clone ${VIMREPO}.git --depth=5
           else
             exit 0
@@ -209,7 +192,7 @@ jobs:
         if git diff --exit-code HEAD vimver.txt; then
           # No updates found.
           echo ${COL_YELLOW}No updates.${COL_RESET}
-          if [ "${{ github.event_name }}" = 'pull_request' ]; then
+          if [ "${{ github.event_name }}" = 'push' ]; then
             # Don't skip on pull_request even if there are no updates.
             echo "continue=yes" >> $GITHUB_OUTPUT
             echo "create-release=no" >> $GITHUB_OUTPUT
@@ -346,7 +329,7 @@ jobs:
       run: |
         if ! git clone ${VIMREPO}.git --shallow-exclude="$(cat vimver.txt)"; then
           # No new commits since the version written in vimver.txt.
-          if [ "${{ github.event_name }}" = 'pull_request' ]; then
+          if [ "${{ github.event_name }}" = 'push' ]; then
             git clone ${VIMREPO}.git --depth=5
           fi
         fi
@@ -832,257 +815,3 @@ jobs:
       with:
         name: vim-package-${{ matrix.arch }}
         path: ./package/artifacts/files
-
-
-  release:
-    runs-on: ubuntu-slim
-    needs: [check-updates, build]
-    if: needs.check-updates.outputs.create-release == 'yes'
-
-    permissions:
-      actions: write # to trigger a workflow
-      id-token: write # needed for attestation
-      attestations: write
-      artifact-metadata: write
-      contents: write # to create release
-
-    steps:
-    - name: Generate token
-      id: app-token
-      uses: actions/create-github-app-token@v3.4.0
-      with:
-        client-id: ${{ secrets.VIM_WIN32_INSTALLER_RELEASE_BOT_CLIENT_ID }}
-        private-key: ${{ secrets.VIM_WIN32_INSTALLER_RELEASE_BOT_PRIVATE_KEY }}
-
-    - uses: actions/checkout@v7.0.1
-      if: github.event_name != 'workflow_dispatch'
-      with:
-        ssh-key: ${{ secrets.VIM_WIN32_INSTALLER_DEPLOY_KEY }}
-        #token: ${{ steps.app-token.outputs.token }}
-    - uses: actions/checkout@v7.0.1
-      if: github.event_name == 'workflow_dispatch'
-      with:
-        ref: ${{inputs.base_commit}}
-        ssh-key: ${{ secrets.VIM_WIN32_INSTALLER_DEPLOY_KEY }}
-        #token: ${{ steps.app-token.outputs.token }}
-
-    - name: Download all artifacts
-      uses: actions/download-artifact@v8.0.2
-
-    - name: Attest
-      uses: actions/attest@v4.2.2
-      with:
-        subject-path: ./vim-package-*/gvim_*
-
-    - name: Copy files for code signing
-      if: needs.check-updates.outputs.signing == 'yes'
-      shell: bash
-      run: |
-        mkdir -p package/artifacts/files
-        # Copy all the required files to a single directory
-        cp vim-package-{arm64,x64,x86}/gvim_*.{exe,zip} package/artifacts/files
-
-    - name: Upload Artifact (for code signing)
-      if: needs.check-updates.outputs.signing == 'yes'
-      id: upload-unsigned-zip
-      uses: actions/upload-artifact@v7.0.2
-      with:
-        name: vim-package-for-signing
-        path: ./package/artifacts/files
-
-    - name: SignPath code signing
-      if: needs.check-updates.outputs.signing == 'yes'
-      id: signpath-code-signing
-      uses: SignPath/github-action-submit-signing-request@v3.2
-      with:
-        api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-        organization-id: 47c0047c-0c1d-42b2-a16c-4ea6907dc813
-        project-slug: vim-win32-installer
-        signing-policy-slug: release-signing
-        github-artifact-id: '${{ steps.upload-unsigned-zip.outputs.artifact-id }}'
-        wait-for-completion: false  # true doesn't seem to work. Manual approval is required.
-
-    - name: Save code signing info
-      if: needs.check-updates.outputs.signing == 'yes'
-      shell: bash
-      run: |
-        mkdir -p package/artifacts/info
-        cp repo-info/* package/artifacts/info
-
-        echo "${{ steps.signpath-code-signing.outputs.signing-request-id }}" \
-          | tee package/artifacts/info/signing-request-id.txt
-        echo "${{ steps.signpath-code-signing.outputs.signing-request-web-url }}" \
-          | tee package/artifacts/info/signing-request-web-url.txt
-
-    - name: Upload Artifact (signing info)
-      if: needs.check-updates.outputs.signing == 'yes'
-      uses: actions/upload-artifact@v7.0.2
-      with:
-        name: info
-        path: ./package/artifacts/info
-
-    - name: Trigger upload-signed-files
-      if: needs.check-updates.outputs.signing == 'yes'
-      shell: bash
-      env:
-        #GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        GH_TOKEN: ${{ steps.app-token.outputs.token }}
-      run: |
-        # Trigger upload-signed-files.yml.
-        # The triggered workflow is expected to fail due to waiting for approval.
-        gh workflow run upload-signed-files.yml -f run_id=${{ github.run_id }} | tee log.txt
-        grep '^https://' log.txt > upload-workflow-url.txt
-
-    # TODO: Create an installer using with signed files, then upload to SignPath again.
-
-    - name: Get changelog
-      id: changelog
-      run: |
-        latesttag=$(cat repo-info/latesttag.txt)
-        ver=${latesttag#v}
-        echo "tag=${latesttag}" >> $GITHUB_OUTPUT
-        cp repo-info/latesttag.txt vimver.txt
-
-        URL=https://github.com/${{ github.repository }}/releases/download
-
-        cat << EOF > release_notes.md
-        [![${latesttag}](https://img.shields.io/github/downloads/${{ github.repository }}/${latesttag}/total.svg)](https://github.com/${{ github.repository }}/releases/tag/${latesttag})
-        Nightly Vim Windows build snapshots ([more information](https://vim.fandom.com/wiki/Where_to_download_Vim)).
-
-        **If you do not know what to use, use the 32bit installer (use the signed one, if available).**
-
-        Signed releases will occasionally be provided on a best effort approach.
-        ### Changes:
-
-        $(cat repo-info/changelog.md)
-
-        <!--
-        _This release includes signed files_
-        -->
-        ### Files:
-        <!--  commented out, because will only be enabled once the signed files are uploaded manually.
-        #### :lock: Signed Files:
-        * [![gvim_${ver}_x86_signed.exe](https://img.shields.io/github/downloads/${{ github.repository }}/${latesttag}/gvim_${ver}_x86_signed.exe.svg?label=downloads&logo=vim)](${URL}/${latesttag}/gvim_${ver}_x86_signed.exe)
-          Signed 32-bit installer (*If you don't know what to use, use this one*)
-        * [![gvim_${ver}_x64_signed.exe](https://img.shields.io/github/downloads/${{ github.repository }}/${latesttag}/gvim_${ver}_x64_signed.exe.svg?label=downloads&logo=vim)](${URL}/${latesttag}/gvim_${ver}_x64_signed.exe)
-          Signed 64-bit installer
-        * [![gvim_${ver}_arm64_signed.exe](https://img.shields.io/github/downloads/${{ github.repository }}/${latesttag}/gvim_${ver}_arm64_signed.exe.svg?label=downloads&logo=vim)](${URL}/${latesttag}/gvim_${ver}_arm64_signed.exe)
-          Signed ARM64-bit installer
-        * [![gvim_${ver}_x86_signed.zip](https://img.shields.io/github/downloads/${{ github.repository }}/${latesttag}/gvim_${ver}_x86_signed.zip.svg?label=downloads&logo=vim)](${URL}/${latesttag}/gvim_${ver}_x86_signed.zip)
-          Signed 32-bit zip archive
-        * [![gvim_${ver}_x64_signed.zip](https://img.shields.io/github/downloads/${{ github.repository }}/${latesttag}/gvim_${ver}_x64_signed.zip.svg?label=downloads&logo=vim)](${URL}/${latesttag}/gvim_${ver}_x64_signed.zip)
-          Signed 64-bit zip archive
-        * [![gvim_${ver}_arm64_signed.zip](https://img.shields.io/github/downloads/${{ github.repository }}/${latesttag}/gvim_${ver}_arm64_signed.zip.svg?label=downloads&logo=vim)](${URL}/${latesttag}/gvim_${ver}_arm64_signed.zip)
-          Signed ARM64-bit zip archive
-        -->
-        #### :unlock: Unsigned Files:
-        * [![gvim_${ver}_x86.exe](https://img.shields.io/github/downloads/${{ github.repository }}/${latesttag}/gvim_${ver}_x86.exe.svg?label=downloads&logo=vim)](${URL}/${latesttag}/gvim_${ver}_x86.exe)
-          32-bit installer (*If you don't know what to use, use this one*)
-        * [![gvim_${ver}_x64.exe](https://img.shields.io/github/downloads/${{ github.repository }}/${latesttag}/gvim_${ver}_x64.exe.svg?label=downloads&logo=vim)](${URL}/${latesttag}/gvim_${ver}_x64.exe)
-          64-bit installer
-        * [![gvim_${ver}_arm64.exe](https://img.shields.io/github/downloads/${{ github.repository }}/${latesttag}/gvim_${ver}_arm64.exe.svg?label=downloads&logo=vim)](${URL}/${latesttag}/gvim_${ver}_arm64.exe)
-          ARM64-bit installer
-        * [![gvim_${ver}_x86.zip](https://img.shields.io/github/downloads/${{ github.repository }}/${latesttag}/gvim_${ver}_x86.zip.svg?label=downloads&logo=vim)](${URL}/${latesttag}/gvim_${ver}_x86.zip)
-          32-bit zip archive
-        * [![gvim_${ver}_x64.zip](https://img.shields.io/github/downloads/${{ github.repository }}/${latesttag}/gvim_${ver}_x64.zip.svg?label=downloads&logo=vim)](${URL}/${latesttag}/gvim_${ver}_x64.zip)
-          64-bit zip archive
-        * [![gvim_${ver}_arm64.zip](https://img.shields.io/github/downloads/${{ github.repository }}/${latesttag}/gvim_${ver}_arm64.zip.svg?label=downloads&logo=vim)](${URL}/${latesttag}/gvim_${ver}_arm64.zip)
-          ARM 64-bit zip archive
-        * [![gvim_${ver}_x86_pdb.7z](https://img.shields.io/github/downloads/${{ github.repository }}/${latesttag}/gvim_${ver}_x86_pdb.7z.svg?label=downloads&logo=vim)](${URL}/${latesttag}/gvim_${ver}_x86_pdb.7z)
-          pdb files for debugging the corresponding 32-bit executable
-        * [![gvim_${ver}_x64_pdb.7z](https://img.shields.io/github/downloads/${{ github.repository }}/${latesttag}/gvim_${ver}_x64_pdb.7z.svg?label=downloads&logo=vim)](${URL}/${latesttag}/gvim_${ver}_x64_pdb.7z)
-          pdb files for debugging the corresponding 64-bit executable
-        * [![gvim_${ver}_arm64_pdb.7z](https://img.shields.io/github/downloads/${{ github.repository }}/${latesttag}/gvim_${ver}_arm64_pdb.7z.svg?label=downloads&logo=vim)](${URL}/${latesttag}/gvim_${ver}_arm64_pdb.7z)
-          pdb files for debugging the corresponding ARM 64-bit executable
-
-        <details>
-        <summary>Interface Information</summary>
-
-        * [Strawberry Perl](https://strawberryperl.com/) ${{ env.PERL_VER_DOT_64 }}
-        <!-- * [ActiveTcl](https://www.activestate.com/activetcl/downloads) 8.6.6 -->
-        * [LuaBinaries](https://luabinaries.sourceforge.net/download.html) ${{ env.LUA_VER_DOT }}
-        * [Python2](https://www.python.org/downloads/) 2.7
-        * [Python3](https://www.python.org/downloads/) 3.8 or later
-        * [Racket](https://download.racket-lang.org/releases/${{ env.RACKET_RELEASE }}/) ${{ env.RACKET_RELEASE }} (BC)
-        * [RubyInstaller](https://rubyinstaller.org/downloads/) ${{ env.RUBY_VER_DOT }}
-        * [Pixman](https://www.pixman.org/) (statically linked)
-        * [libsodium](https://download.libsodium.org/libsodium/) ${{ env.SODIUM_RELEASE }}
-        </details>
-
-        See the [README](https://github.com/vim/vim-win32-installer/blob/master/README.md) for detail.
-        EOF
-
-    - name: Commit and push
-      id: commit
-      run: |
-        if [ "${{github.event_name}}" = 'workflow_dispatch' ] && [ "${{inputs.base_commit}}" != 'master' ]; then
-          git switch -c "work-${{inputs.tag}}"
-        fi
-        if git diff --quiet HEAD vimver.txt; then
-          echo ${COL_YELLOW}No updates.${COL_RESET}
-          exit 1  # This should not happen.
-        fi
-        cp repo-info/latestrev.txt vimrev.txt
-        git config --local user.name "$USER_NAME"
-        git config --local user.email "$USER_EMAIL"
-        git commit -a \
-          -m "Update Vim to ${{ steps.changelog.outputs.tag }}" \
-          -m "$(head -n 50 repo-info/changelog.txt)"
-        git tag "${{ steps.changelog.outputs.tag }}"
-        git push origin HEAD --tags
-
-    - name: Create Release
-      uses: softprops/action-gh-release@v3.0.5
-      with:
-        tag_name: ${{ steps.changelog.outputs.tag }}
-        name: ${{ steps.changelog.outputs.tag }}
-        body_path: release_notes.md
-        draft: false
-        prerelease: false
-        #token: ${{ steps.app-token.outputs.token }}
-        files: |
-          ./vim-package-x86/gvim_*.exe
-          ./vim-package-x86/gvim_*.zip
-          ./vim-package-x86/gvim_*_pdb.7z
-          ./vim-package-x64/gvim_*.exe
-          ./vim-package-x64/gvim_*.zip
-          ./vim-package-x64/gvim_*_pdb.7z
-          ./vim-package-arm64/gvim_*.exe
-          ./vim-package-arm64/gvim_*.zip
-          ./vim-package-arm64/gvim_*_pdb.7z
-
-    - name: Post Summary
-      run: |
-        TAG=${{ steps.changelog.outputs.tag }}
-
-        cat << EOF >> $GITHUB_STEP_SUMMARY
-        ## ✅ Windows Build Summary
-
-        **Tag:** \`${TAG}\`
-        **Repository:** \`${{ github.repository }}\`
-        **Artifacts Uploaded:**
-        - 🟩 [x86/x64/arm64 packages](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }})
-
-        **Release Status:**
-        - 🆕 Created a new release: [\`${TAG}\`](https://github.com/${{ github.repository }}/releases/tag/${TAG})
-        - 📦 Uploaded artifacts to the release via \`softprops/action-gh-release\`
-
-        **Security Provenance:**
-        - 🔒 Attested x86/x64/arm64 packages using [actions/attest](https://github.com/actions/attest)
-
-        **(For admin) Code signing submitted:**
-        - 🟩 x86/x64/arm64 packages: [$(cat package/artifacts/info/signing-request-id.txt)]($(cat package/artifacts/info/signing-request-web-url.txt))
-
-        **(For admin) Upload signed files:**
-        The following workflow has been triggered to upload the signed files:
-        - 🟨 <$(cat upload-workflow-url.txt)>
-        It is expected to fail due to waiting for approval. Rerun it after approval of SignPath code signing.
-
-        Or, trigger a new workflow by running the following command after approval:
-        \`\`\`
-        gh workflow run upload-signed-files.yml -f run_id=${{ github.run_id }}
-        \`\`\`
-        To trigger it from a browser, go to the [Upload signed files](https://github.com/vim/vim-win32-installer/actions/workflows/upload-signed-files.yml) workflow page and run it manually by setting \`run_id\` to \`${{ github.run_id }}\`.
-        EOF
-
-# vim: ts=2 sw=2 sts=2 et
