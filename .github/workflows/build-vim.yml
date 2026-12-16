@@ -250,6 +250,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     if: needs.check-updates.outputs.continue == 'yes'
 
+    env:
+      PIXMAN_TRIPLET: ${{ matrix.arch }}-windows-static
+
     strategy:
       fail-fast: false
       matrix:
@@ -424,6 +427,7 @@ jobs:
             echo %WINPTY_URL%
           )
           echo %SODIUM_RELEASE%
+          echo pixman:%PIXMAN_TRIPLET%
         ) > urls.txt
 
     - name: Cache downloaded files
@@ -539,6 +543,11 @@ jobs:
         7z x -y downloads\libsodium.zip -o%SODIUM_DIR%\.. > nul || exit 1
         copy /Y %SODIUM_DIR%\${{ matrix.sodiumarch }}\Release\%SODIUM_VC_VER%\dynamic\libsodium.dll  vim\src\
 
+        rem Link Pixman statically so Vim can start without a separate Pixman DLL.
+        echo %COL_GREEN%Install Pixman%COL_RESET%
+        vcpkg --vcpkg-root="%VCPKG_ROOT%" install pixman:%PIXMAN_TRIPLET% || exit 1
+        copy /Y "%VCPKG_ROOT%\installed\%PIXMAN_TRIPLET%\share\pixman\copyright" vim\runtime\doc\pixman-license.txt || exit 1
+
         goto :eof
 
         :downloadfile
@@ -619,6 +628,7 @@ jobs:
             echo "MZSCHEME=%RACKET_DIR%"
           )
           echo "SODIUM=%SODIUM_DIR%"
+          echo "PIXMAN=%VCPKG_ROOT%\installed\%PIXMAN_TRIPLET%"
         ) >> auto\nmake\vimdll-huge.cfg
 
         rem Build gvim/vim with VIMDLL
@@ -647,6 +657,8 @@ jobs:
         type if_ver.txt
         echo %COL_GREEN%vim version:%COL_RESET%
         .\vim --version || exit 1
+        .\vim --version | findstr /L /C:"+image " || exit 1
+        .\vim --version | findstr /L /C:"+image_popup" || exit 1
         .\vim --not-a-term -u NONE -S ..\..\scripts\if_ver.vim -c quit
         type if_ver.txt
 
@@ -993,6 +1005,7 @@ jobs:
         * [Python3](https://www.python.org/downloads/) 3.8 or later
         * [Racket](https://download.racket-lang.org/releases/${{ env.RACKET_RELEASE }}/) ${{ env.RACKET_RELEASE }} (BC)
         * [RubyInstaller](https://rubyinstaller.org/downloads/) ${{ env.RUBY_VER_DOT }}
+        * [Pixman](https://www.pixman.org/) (statically linked)
         * [libsodium](https://download.libsodium.org/libsodium/) ${{ env.SODIUM_RELEASE }}
         </details>
 
